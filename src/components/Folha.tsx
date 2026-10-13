@@ -6,6 +6,7 @@ import {
   praticabilidade,
   totalEfetivo,
   type Diario,
+  type FotoParaFolha,
   type Obra,
 } from "@/lib/tipos";
 
@@ -14,19 +15,19 @@ type AssinaturasUrls = { rt: string | null; enc: string | null; cont: string | n
 export default function Folha({
   diario,
   obra,
-  fotosUrls,
+  fotos,
   assinaturasUrls,
 }: {
   diario: Diario;
   obra: Obra;
-  fotosUrls: string[];
+  fotos: FotoParaFolha[];
   assinaturasUrls: AssinaturasUrls;
 }) {
   const efetivo = (diario.efetivo || []).filter((e) => e.funcao && Number(e.qtd) > 0);
   const linhas = Math.max(2, Math.ceil(efetivo.length / 2));
   const servicos = (diario.servicos || []).filter((s) => s.desc || s.local || s.qtd);
   const materiais = (diario.materiais || []).filter((m) => m.item || m.nf || m.qtd);
-  const paginasFotos = emGrupos(fotosUrls, MAX_FOTOS_POR_PAGINA);
+  const paginasFotos = emGrupos(fotos, MAX_FOTOS_POR_PAGINA);
 
   return (
     <div className="sheet">
@@ -174,9 +175,21 @@ export default function Folha({
           {paginasFotos.length ? (
             paginasFotos.map((pagina, i) => (
               <div key={i} className={`sh-fotos-pg${i > 0 ? " quebra" : ""}`}>
-                {pagina.map((url, j) => (
+                {pagina.map((foto, j) => (
                   <div className="sh-foto" key={j}>
-                    <img src={url} alt="" />
+                    {/* width/height reservam o quadro antes do download e
+                        tiram o pulo de layout na hora de imprimir */}
+                    <img
+                      src={foto.url}
+                      alt=""
+                      width={foto.w || undefined}
+                      height={foto.h || undefined}
+                      /* eager de propósito: imagem em lazy pode não estar
+                         carregada na hora do print e sair em branco no PDF,
+                         e esta folha é documento do Livro de Ordem */
+                      loading="eager"
+                      decoding="sync"
+                    />
                   </div>
                 ))}
               </div>

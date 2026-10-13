@@ -1,13 +1,22 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useRef, useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import { salvarDiario, type Payload } from "@/app/diarios/actions";
 import { clienteNavegador } from "@/lib/supabase/client";
+import {
+  BUCKET,
+  CACHE_ASSINATURA,
+  CACHE_IMUTAVEL,
+  pastaDoDiario,
+  removerArquivos,
+} from "@/lib/supabase/anexos";
+import { emMb, formatoDaAssinatura, prepararFoto } from "@/lib/imagem";
 import AssinaturaPad, { type AssinaturaPadHandle } from "@/components/AssinaturaPad";
 import {
   CLIMA_OPCOES,
   FUNCOES,
+  caminhoMiniatura,
   diaDaSemana,
   totalEfetivo,
   type Clima,
@@ -17,7 +26,38 @@ import {
   type ItemServico,
 } from "@/lib/tipos";
 
-type FotoUI = { tempId: string; path: string; url: string; enviando: boolean; erro?: boolean };
+type EstadoFoto = "preparando" | "enviando" | "pronta" | "erro";
+
+type FotoUI = {
+  tempId: string;
+  /** caminho da foto cheia no bucket; vazio enquanto sobe */
+  path: string;
+  /** caminho da miniatura */
+  thumb: string;
+  w: number | null;
+  h: number | null;
+  /** o que a grade exibe: URL local recém-criada ou URL assinada do bucket */
+  url: string;
+  /** url é um objectURL e precisa ser revogada */
+  local: boolean;
+  estado: EstadoFoto;
+  antes: number;
+  depois: number;
+};
+
+/**
+ * Processa poucas fotos por vez. Preparar oito imagens de 12 MP ao mesmo
+ * tempo estoura a memória do navegador no celular e o aparelho mata a aba.
+ */
+async function emFila<T>(itens: T[], largura: number, tarefa: (item: T) => Promise<void>) {
+  let proximo = 0;
+  const trabalhadores = Array.from({ length: Math.min(largura, itens.length) }, async () => {
+    while (proximo < itens.length) {
+      await tarefa(itens[proximo++]);
+    }
+  });
+  await Promise.all(trabalhadores);
+}
 
 type Props = {
   obras: { id: string; nome: string }[];
@@ -34,12 +74,33 @@ export default function DiarioForm({ obras, inicial, novo, fotosUrls, assinatura
     inicial.fotos.map((f) => ({
       tempId: f.path,
       path: f.path,
-      url: fotosUrls[f.path] || "",
-      enviando: false,
+      thumb: f.thumb || "",
+      w: f.w ?? null,
+      h: f.h ?? null,
+      url: fotosUrls[caminhoMiniatura(f)] || "",
+      local: false,
+      estado: "pronta",
+      antes: 0,
+      depois: 0,
     }))
   );
   const [erro, setErro] = useState<string | null>(null);
   const [pendente, iniciar] = useTransition();
+
+  // toda URL local criada nesta sessão, para devolver a memória ao sair
+  const urlsLocais = useRef<string[]>([]);
+  useEffect(
+    () => () => {
+      urlsLocais.current.forEach((u) => URL.revokeObjectURL(u));
+      urlsLocais.current = [];
+    },
+    []
+  );
+
+  const ocupadas = fotos.filter((f) => f.estado === "preparando" || f.estado === "enviando");
+  const falhadas = fotos.filter((f) => f.estado === "erro");
+  const bytesAntes = fotos.reduce((t, f) => t + f.antes, 0);
+  const bytesDepois = fotos.reduce((t, f) => t + f.depois, 0);
 
   const padRT = useRef<AssinaturaPadHandle>(null);
   const padEnc = useRef<AssinaturaPadHandle>(null);
@@ -51,43 +112,92 @@ export default function DiarioForm({ obras, inicial, novo, fotosUrls, assinatura
   const setClima = (campo: keyof Clima, valor: string) =>
     setD((v) => ({ ...v, clima: { ...v.clima, [campo]: valor } }));
 
+  const atualizarFoto = (tempId: string, mudanca: Partial<FotoUI>) =>
+    setFotos((atual) => atual.map((f) => (f.tempId === tempId ? { ...f, ...mudanca } : f)));
+
+  /**
+   * A foto é reduzida e recodificada aqui, no aparelho, antes de subir. O que
+   * sai do celular tem de 10 a 30 vezes menos bytes que o arquivo da câmera,
+   * o que encurta o envio no 4G do canteiro e é o que mantém o bucket pequeno.
+   * Sobem dois arquivos por foto: a cheia, que vai para a folha, e a
+   * miniatura, que é o que esta grade carrega.
+   */
   async function adicionarFotos(lista: FileList | null) {
     if (!lista || !lista.length) return;
-    const arquivos = Array.from(lista);
-    const novas: FotoUI[] = arquivos.map((file) => ({
-      tempId: crypto.randomUUID(),
-      path: "",
-      url: URL.createObjectURL(file),
-      enviando: true,
-    }));
-    setFotos((atual) => [...atual, ...novas]);
+    const arquivos = Array.from(lista).filter((f) => f.type.startsWith("image/"));
+    if (!arquivos.length) return;
+
+    const entradas = arquivos.map((file) => ({ file, tempId: crypto.randomUUID() }));
+
+    setFotos((atual) => [
+      ...atual,
+      ...entradas.map(({ file, tempId }) => {
+        const url = URL.createObjectURL(file);
+        urlsLocais.current.push(url);
+        return {
+          tempId,
+          path: "",
+          thumb: "",
+          w: null,
+          h: null,
+          url,
+          local: true,
+          estado: "preparando" as EstadoFoto,
+          antes: file.size,
+          depois: 0,
+        };
+      }),
+    ]);
 
     const supabase = clienteNavegador();
-    await Promise.all(
-      arquivos.map(async (file, i) => {
-        const tempId = novas[i].tempId;
-        const ext = (file.name.split(".").pop() || "jpg").toLowerCase();
-        const path = `${d.obra_id}/${d.id}/foto-${crypto.randomUUID()}.${ext}`;
-        const { error } = await supabase.storage
-          .from("diario-anexos")
-          .upload(path, file, { contentType: file.type || "image/jpeg" });
-        setFotos((atual) =>
-          atual.map((f) =>
-            f.tempId === tempId
-              ? { ...f, path: error ? "" : path, enviando: false, erro: !!error }
-              : f
-          )
-        );
-      })
-    );
+
+    await emFila(entradas, 2, async ({ file, tempId }) => {
+      try {
+        const pronta = await prepararFoto(file);
+        atualizarFoto(tempId, {
+          estado: "enviando",
+          depois: pronta.cheia.blob.size + pronta.miniatura.blob.size,
+        });
+
+        const base = `${pastaDoDiario(d.obra_id, d.id)}/foto-${crypto.randomUUID()}`;
+        const caminhoCheia = `${base}.${pronta.cheia.ext}`;
+        const caminhoMini = `${base}-mini.${pronta.miniatura.ext}`;
+
+        const [cheia, mini] = await Promise.all([
+          supabase.storage.from(BUCKET).upload(caminhoCheia, pronta.cheia.blob, {
+            contentType: pronta.cheia.tipo,
+            cacheControl: CACHE_IMUTAVEL,
+          }),
+          supabase.storage.from(BUCKET).upload(caminhoMini, pronta.miniatura.blob, {
+            contentType: pronta.miniatura.tipo,
+            cacheControl: CACHE_IMUTAVEL,
+          }),
+        ]);
+
+        if (cheia.error) throw cheia.error;
+
+        atualizarFoto(tempId, {
+          path: caminhoCheia,
+          // sem miniatura a grade cai na foto cheia; não é motivo para falhar
+          thumb: mini.error ? "" : caminhoMini,
+          w: pronta.largura,
+          h: pronta.altura,
+          estado: "pronta",
+        });
+      } catch {
+        atualizarFoto(tempId, { estado: "erro" });
+      }
+    });
   }
 
   async function removerFoto(tempId: string) {
     const alvo = fotos.find((f) => f.tempId === tempId);
+    if (!alvo) return;
     setFotos((atual) => atual.filter((f) => f.tempId !== tempId));
-    if (alvo?.path) {
-      await clienteNavegador().storage.from("diario-anexos").remove([alvo.path]);
-    }
+    if (alvo.local) URL.revokeObjectURL(alvo.url);
+
+    const caminhos = [alvo.path, alvo.thumb].filter(Boolean);
+    if (caminhos.length) await removerArquivos(clienteNavegador(), caminhos);
   }
 
   async function assinaturaPara(
@@ -99,12 +209,16 @@ export default function DiarioForm({ obras, inicial, novo, fotosUrls, assinatura
     if (!handle) return atual;
     if (handle.foiLimpo()) return null;
     if (!handle.foiAlterado()) return atual;
-    const blob = await handle.paraBlob();
+
+    // WebP guarda o mesmo traço em um quarto dos bytes do PNG
+    const { tipo, ext } = await formatoDaAssinatura();
+    const blob = await handle.paraBlob(tipo);
     if (!blob) return atual;
-    const path = `${d.obra_id}/${d.id}/${nomeArquivo}.png`;
+
+    const path = `${pastaDoDiario(d.obra_id, d.id)}/${nomeArquivo}.${ext}`;
     const { error } = await clienteNavegador()
-      .storage.from("diario-anexos")
-      .upload(path, blob, { contentType: "image/png", upsert: true });
+      .storage.from(BUCKET)
+      .upload(path, blob, { contentType: tipo, cacheControl: CACHE_ASSINATURA, upsert: true });
     return error ? atual : path;
   }
 
@@ -121,7 +235,9 @@ export default function DiarioForm({ obras, inicial, novo, fotosUrls, assinatura
       const r = await salvarDiario({
         ...d,
         novo,
-        fotos: fotos.filter((f) => f.path).map((f) => ({ path: f.path })),
+        fotos: fotos
+          .filter((f) => f.estado === "pronta" && f.path)
+          .map((f) => ({ path: f.path, thumb: f.thumb || null, w: f.w, h: f.h })),
         ass_rt_img,
         ass_enc_img,
         ass_cont_img,
@@ -417,9 +533,18 @@ export default function DiarioForm({ obras, inicial, novo, fotosUrls, assinatura
         {fotos.length ? (
           <div className="fotos-grid">
             {fotos.map((f) => (
-              <div className="foto-item" key={f.tempId}>
-                <img src={f.url} alt="" />
-                {f.enviando ? <span className="foto-carregando">enviando…</span> : null}
+              <div className="foto-item" key={f.tempId} data-estado={f.estado}>
+                {/* a grade carrega a miniatura, não a foto cheia */}
+                <img src={f.url} alt="" loading="lazy" decoding="async" />
+                {f.estado === "preparando" ? (
+                  <span className="foto-carregando">reduzindo…</span>
+                ) : null}
+                {f.estado === "enviando" ? (
+                  <span className="foto-carregando">enviando…</span>
+                ) : null}
+                {f.estado === "erro" ? (
+                  <span className="foto-carregando err">falhou</span>
+                ) : null}
                 <button
                   type="button"
                   className="foto-rmv"
@@ -431,6 +556,12 @@ export default function DiarioForm({ obras, inicial, novo, fotosUrls, assinatura
               </div>
             ))}
           </div>
+        ) : null}
+
+        {bytesDepois > 0 && bytesAntes > bytesDepois ? (
+          <p className="msg" style={{ marginTop: 0, marginBottom: 11 }}>
+            {emMb(bytesAntes)} de câmera reduzidos a {emMb(bytesDepois)} no envio
+          </p>
         ) : null}
         <div className="foto-pickers">
           <label className="btn sm">
@@ -524,11 +655,29 @@ export default function DiarioForm({ obras, inicial, novo, fotosUrls, assinatura
 
       <div className="savebar noprint">
         <div className="savebar-in">
-          <button className="btn primary" type="button" onClick={salvar} disabled={pendente}>
-            {pendente ? "Salvando…" : novo ? "Salvar diário" : "Salvar alterações"}
+          {/* travado enquanto há foto subindo: salvar agora perderia a foto */}
+          <button
+            className="btn primary"
+            type="button"
+            onClick={salvar}
+            disabled={pendente || ocupadas.length > 0}
+          >
+            {pendente
+              ? "Salvando…"
+              : ocupadas.length
+                ? `Aguarde ${ocupadas.length} foto${ocupadas.length > 1 ? "s" : ""}…`
+                : novo
+                  ? "Salvar diário"
+                  : "Salvar alterações"}
           </button>
           <span className="grow" />
-          {erro ? <span className="msg err">{erro}</span> : null}
+          {erro ? (
+            <span className="msg err">{erro}</span>
+          ) : falhadas.length ? (
+            <span className="msg err">
+              {falhadas.length} foto{falhadas.length > 1 ? "s" : ""} não subiu — remova e tente de novo
+            </span>
+          ) : null}
         </div>
       </div>
     </>

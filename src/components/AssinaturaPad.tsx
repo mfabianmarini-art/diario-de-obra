@@ -8,7 +8,7 @@ export type AssinaturaPadHandle = {
   /** o usuário limpou o traço e não desenhou nada depois */
   foiLimpo: () => boolean;
   limpar: () => void;
-  paraBlob: () => Promise<Blob | null>;
+  paraBlob: (tipo?: string) => Promise<Blob | null>;
 };
 
 type Props = { imagemInicial?: string | null };
@@ -40,6 +40,9 @@ const AssinaturaPad = forwardRef<AssinaturaPadHandle, Props>(function Assinatura
 
     if (imagemInicial) {
       const img = new Image();
+      // a assinatura vem do Storage, outra origem: sem crossOrigin o desenho
+      // contamina o canvas e o toBlob do salvamento passa a lançar erro
+      img.crossOrigin = "anonymous";
       img.onload = () => ctx.drawImage(img, 0, 0, rect.width, rect.height);
       img.src = imagemInicial;
     }
@@ -85,11 +88,15 @@ const AssinaturaPad = forwardRef<AssinaturaPadHandle, Props>(function Assinatura
       limpoRef.current = true;
       alteradoRef.current = false;
     },
-    paraBlob: () =>
+    paraBlob: (tipo = "image/webp") =>
       new Promise((resolve) => {
         const canvas = canvasRef.current;
         if (!canvas) return resolve(null);
-        canvas.toBlob((b) => resolve(b), "image/png");
+        try {
+          canvas.toBlob((b) => resolve(b), tipo, 0.9);
+        } catch {
+          resolve(null);
+        }
       }),
   }));
 

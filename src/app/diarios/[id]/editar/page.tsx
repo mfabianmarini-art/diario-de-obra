@@ -2,7 +2,8 @@ import { notFound } from "next/navigation";
 import TopBar from "@/components/TopBar";
 import DiarioForm from "@/components/DiarioForm";
 import { clienteServidor, usuarioAtual } from "@/lib/supabase/server";
-import type { Diario } from "@/lib/tipos";
+import { assinarLote } from "@/lib/supabase/anexos";
+import { caminhoMiniatura, type Diario } from "@/lib/tipos";
 import type { Payload } from "../../actions";
 
 export const dynamic = "force-dynamic";
@@ -18,28 +19,19 @@ export default async function EditarDiario({ params }: { params: Promise<{ id: s
   const { data: obras } = await supabase.from("obras").select("id, nome").order("nome");
   const d = data as Diario;
 
-  const assinar = (path: string | null) =>
-    path
-      ? supabase.storage
-          .from("diario-anexos")
-          .createSignedUrl(path, 60 * 60 * 24)
-          .then((r) => r.data?.signedUrl || null)
-      : Promise.resolve(null);
-
-  const [fotosPares, ass_rt, ass_enc, ass_cont] = await Promise.all([
-    Promise.all(
-      (d.fotos || []).map(async (f) => [
-        f.path,
-        await supabase.storage
-          .from("diario-anexos")
-          .createSignedUrl(f.path, 60 * 60 * 24)
-          .then((r) => r.data?.signedUrl || ""),
-      ] as const)
-    ),
-    assinar(d.ass_rt_img),
-    assinar(d.ass_enc_img),
-    assinar(d.ass_cont_img),
+  // a grade do formulário só precisa da miniatura: a foto cheia aqui custaria
+  // dez vezes mais banda sem mudar um pixel do que aparece na tela
+  const fotosDoDia = d.fotos || [];
+  const urls = await assinarLote(supabase, [
+    ...fotosDoDia.map(caminhoMiniatura),
+    d.ass_rt_img,
+    d.ass_enc_img,
+    d.ass_cont_img,
   ]);
+
+  const ass_rt = urls[d.ass_rt_img || ""] || null;
+  const ass_enc = urls[d.ass_enc_img || ""] || null;
+  const ass_cont = urls[d.ass_cont_img || ""] || null;
 
   const inicial: Payload = {
     id: d.id,
@@ -68,7 +60,7 @@ export default async function EditarDiario({ params }: { params: Promise<{ id: s
         <DiarioForm
           obras={obras || []}
           inicial={inicial}
-          fotosUrls={Object.fromEntries(fotosPares)}
+          fotosUrls={urls}
           assinaturasUrls={{ rt: ass_rt, enc: ass_enc, cont: ass_cont }}
         />
       </div>

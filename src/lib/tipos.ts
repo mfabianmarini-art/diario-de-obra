@@ -17,7 +17,22 @@ export type Clima = { manha: string; tarde: string; horasParadas: string; obs: s
 export type ItemEfetivo = { funcao: string; qtd: number };
 export type ItemServico = { local: string; desc: string; qtd: string };
 export type ItemMaterial = { item: string; nf: string; qtd: string };
-export type ItemFoto = { path: string };
+/**
+ * `thumb` é a miniatura usada na grade do formulário; `w`/`h` são as medidas
+ * da foto cheia, para o navegador reservar o espaço antes de baixar a imagem.
+ * Os três são opcionais porque diários lançados antes da compressão não têm.
+ */
+export type ItemFoto = {
+  path: string;
+  thumb?: string | null;
+  w?: number | null;
+  h?: number | null;
+};
+
+/** A miniatura quando existir; senão a foto cheia, para o diário antigo. */
+export function caminhoMiniatura(f: ItemFoto): string {
+  return f.thumb || f.path;
+}
 
 export type Diario = {
   id: string;
@@ -40,6 +55,22 @@ export type Diario = {
   autor_id: string;
   criado_em: string;
 };
+
+export type FotoParaFolha = { url: string; w?: number | null; h?: number | null };
+
+/** Todo caminho que um diário ocupa no bucket: fotos, miniaturas, assinaturas. */
+export function caminhosDoDiario(
+  diario: Pick<Diario, "fotos" | "ass_rt_img" | "ass_enc_img" | "ass_cont_img">
+): string[] {
+  const fotos = diario.fotos || [];
+  return [
+    ...fotos.map((f) => f.path),
+    ...fotos.map(caminhoMiniatura),
+    diario.ass_rt_img,
+    diario.ass_enc_img,
+    diario.ass_cont_img,
+  ].filter((c): c is string => !!c);
+}
 
 export const MAX_FOTOS_POR_PAGINA = 8;
 

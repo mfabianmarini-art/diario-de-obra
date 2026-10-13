@@ -21,6 +21,8 @@ orientações técnicas, ocorrências, acidentes, interrupções e seus motivos 
 - **Preenchimento rápido** — data de hoje, numeração da folha e efetivo do último dia vêm pré-preenchidos.
 - **Folha para impressão** — layout CAPE, sempre em fundo branco, mesmo se o aparelho estiver no tema escuro.
 - **Um diário por obra por dia** — restrição no banco, para o histórico não duplicar.
+- **Foto preparada no aparelho** — a imagem é reduzida e recodificada antes de sair do
+  celular, o que corta de 10 a 30 vezes os bytes guardados sem perder o detalhe da perícia.
 
 ---
 
@@ -39,6 +41,10 @@ orientações técnicas, ocorrências, acidentes, interrupções e seus motivos 
 
 > As duas chaves acima são públicas por natureza — quem protege os dados é a RLS, não a chave.
 > Nunca coloque a `service_role` no projeto.
+
+> **Já tem o app no ar?** Rode o `schema.sql` de novo. Ele é feito para ser reexecutado:
+> cria o que falta, recalcula os resumos dos diários já lançados e não apaga nada.
+> Sem isso o histórico continua funcionando, mas pelo caminho antigo, mais lento.
 
 ## 2. Rodar localmente
 
@@ -90,6 +96,55 @@ Quem cria a obra vira `gestor` dela automaticamente.
 
 ---
 
+## Fotos, espaço e velocidade
+
+O registro fotográfico é o que faz o app crescer: uma câmera de celular entrega de 4 a
+12 MB por foto, e oito fotos por dia em três obras passam de 1 GB por mês de armazenamento.
+O app trata isso em quatro frentes.
+
+**Preparo no aparelho.** Antes de subir, a foto é reduzida para 1920 px no lado maior e
+recodificada em WebP, com JPEG de reserva para navegador antigo. São 1920 px porque o
+quadro impresso tem cerca de 45 mm — isso dá aproximadamente 300 dpi no papel, o que
+preserva fissura, infiltração e trinca na folha e no PDF. A redução desce de dobro em
+dobro, respeitando um teto de 12 MP por canvas: sem esse teto o Safari do iPhone recusa
+a imagem de 48 MP e devolve um quadro em branco sem avisar.
+
+**Duas versões por foto.** Sobe a cheia, que vai para a folha, e uma miniatura de 400 px.
+A grade do formulário carrega só a miniatura, porque na tela o quadro nunca passa de
+200 px. Abrir um dia para editar passou a custar cerca de 30 kB em vez de alguns MB.
+
+**Nada de arquivo órfão.** O upload acontece no instante em que o vistoriador escolhe a
+foto, antes de salvar. Trocar a foto, abandonar o diário, excluir o dia ou excluir a obra
+deixava o arquivo pago no bucket, invisível pelo app. Agora o salvamento varre a pasta do
+diário e descarta o que não está mais referenciado, e as exclusões apagam a pasta inteira.
+
+**Menos ida e volta.** A folha e a tela de edição assinam todas as URLs em uma requisição
+só, com `createSignedUrls`. Antes era uma requisição por foto mais uma por assinatura:
+onze idas ao Supabase para abrir um dia com oito fotos. O nome do arquivo é UUID, então o
+conteúdo nunca muda e os anexos são servidos com cache de um ano na borda.
+
+No banco, o histórico guarda o total de pessoas, a contagem de serviços e o número de
+fotos em colunas inteiras mantidas por trigger. Antes a tela baixava os blocos `efetivo` e
+`servicos` inteiros de até 200 dias apenas para somar e contar.
+
+### Conferir o espaço usado
+
+Duas visões de manutenção respondem isso pelo SQL Editor do painel. Elas ficam legíveis
+apenas para o `service_role`, não para quem usa o app.
+
+```sql
+-- quanto cada obra ocupa no bucket
+select * from public.espaco_por_obra;
+
+-- arquivos cujo diário não existe mais, herdados de antes da limpeza automática
+select count(*) as arquivos, round(sum(bytes) / 1048576.0, 1) as mb
+from public.anexos_orfaos;
+```
+
+Para apagar o que a segunda consulta encontrar, use o painel em **Storage → diario-anexos**
+ou a API de Storage com a `service_role`. Apagar a linha em `storage.objects` pelo SQL não
+libera o arquivo no armazenamento.
+
 ## Estrutura
 
 ```
@@ -107,8 +162,12 @@ src/
 │  ├─ Folha.tsx                   a folha impressa, layout CAPE
 │  └─ TopBar.tsx
 ├─ lib/
+│  ├─ imagem.ts                   reduz e recodifica a foto no aparelho
 │  ├─ tipos.ts                    tipos e utilidades de data/efetivo/clima
-│  └─ supabase/                   clientes de servidor e de navegador
+│  └─ supabase/
+│     ├─ anexos.ts                bucket: assinatura em lote e limpeza
+│     ├─ client.ts                cliente de navegador
+│     └─ server.ts                cliente de servidor
 └─ middleware.ts                  renova a sessão e protege as rotas
 supabase/schema.sql               tabelas, RLS e funções — cole no SQL Editor
 ```
@@ -120,7 +179,6 @@ tokens de cor em `src/app/globals.css`, com tema claro e escuro e paleta clara f
 
 ## Próximos passos naturais
 
-- Fotos anexadas ao dia (Supabase Storage) saindo como prancha no PDF.
 - Funcionamento offline no canteiro (service worker + fila de sincronização).
 - Modelo B — RDO completo, para obra com contrato, medição e fiscalização.
 - Exportação do mês em CSV para consolidar efetivo, horas paradas e serviços.

@@ -5,9 +5,16 @@ import { criarObra } from "./actions";
 
 export const dynamic = "force-dynamic";
 
-export default async function PaginaObras() {
+export default async function PaginaObras({
+  searchParams,
+}: {
+  searchParams: Promise<{ anexos?: string }>;
+}) {
+  const { anexos } = await searchParams;
   const usuario = await usuarioAtual();
   const supabase = await clienteServidor();
+
+  const anexosRemovidos = Number(anexos) || 0;
 
   const { data: obras } = await supabase
     .from("obras")
@@ -21,6 +28,14 @@ export default async function PaginaObras() {
         <div className="listhead">
           <h2>Obras</h2>
         </div>
+
+        {anexosRemovidos ? (
+          <p className="aviso ok">
+            Obra excluída. {anexosRemovidos} arquivo
+            {anexosRemovidos > 1 ? "s" : ""} de foto e assinatura{" "}
+            {anexosRemovidos > 1 ? "foram removidos" : "foi removido"} do armazenamento.
+          </p>
+        ) : null}
 
         <div className="blk">
           <div className="blk-h">

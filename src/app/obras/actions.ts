@@ -3,6 +3,7 @@
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { clienteServidor } from "@/lib/supabase/server";
+import { pastaDaObra, removerPasta } from "@/lib/supabase/anexos";
 import { hoje } from "@/lib/tipos";
 
 export async function criarObra(dados: FormData) {
@@ -52,10 +53,22 @@ export async function salvarObra(dados: FormData) {
 export async function excluirObra(dados: FormData) {
   const id = String(dados.get("id") || "");
   const supabase = await clienteServidor();
+
+  // os diários caem por cascata no Postgres, mas o bucket não sabe disso:
+  // sem esta remoção as fotos de todos os dias da obra ficavam pagas e órfãs
+  let anexos: number | null = null;
+  try {
+    anexos = await removerPasta(supabase, pastaDaObra(id));
+  } catch {
+    anexos = null;
+  }
+
   const { error } = await supabase.from("obras").delete().eq("id", id);
   if (error) throw new Error("Não foi possível excluir a obra: " + error.message);
+
   revalidatePath("/obras");
-  redirect("/obras");
+  revalidatePath("/");
+  redirect(anexos ? `/obras?anexos=${anexos}` : "/obras");
 }
 
 export async function adicionarMembro(dados: FormData) {

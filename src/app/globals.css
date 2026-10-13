@@ -156,6 +156,13 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); outline
 .foto-item { position: relative; aspect-ratio: 4 / 3; border: 1px solid var(--rule); background: var(--field); overflow: hidden; }
 .foto-item img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .foto-item .foto-carregando { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(18, 23, 26, 0.45); color: #fff; font-family: var(--mono); font-size: 9.5px; text-transform: uppercase; letter-spacing: 0.05em; }
+.foto-item .foto-carregando.err { background: rgba(184, 17, 5, 0.78); }
+/* foto ainda em preparo ou com falha fica recuada, para o vistoriador ver
+   de longe que aquele quadro não está resolvido */
+.foto-item[data-estado="preparando"] img,
+.foto-item[data-estado="enviando"] img { opacity: 0.55; }
+.foto-item[data-estado="erro"] { border-color: var(--accent); }
+.foto-item[data-estado="erro"] img { opacity: 0.4; }
 .foto-item .foto-rmv { position: absolute; top: 4px; right: 4px; width: 24px; height: 24px; border: 0; border-radius: 50%; background: rgba(18, 23, 26, 0.65); color: #fff; font-size: 14px; line-height: 1; }
 .foto-item .foto-rmv:hover { background: var(--accent); }
 .foto-pickers { display: flex; gap: 10px; flex-wrap: wrap; }

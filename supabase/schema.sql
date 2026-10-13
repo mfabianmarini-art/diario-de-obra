@@ -121,6 +121,89 @@ alter table public.diarios add column if not exists ass_rt_img text;
 alter table public.diarios add column if not exists ass_enc_img text;
 alter table public.diarios add column if not exists ass_cont_img text;
 
+-- ---------- colunas resumo ----------------------------------------
+-- O histórico mostra só o total de pessoas, a contagem de serviços e quantas
+-- fotos o dia tem. Antes precisava baixar os blocos `efetivo` e `servicos`
+-- inteiros de até 200 dias para calcular isso no servidor — centenas de kB de
+-- JSON por abertura da tela mais visitada. Agora os três ficam gravados como
+-- inteiro e a lista transfere três números por linha.
+--
+-- São colunas comuns mantidas por trigger, e não colunas geradas, de propósito:
+-- coluna gerada cria dependência da função e trava a reexecução deste arquivo.
+
+alter table public.diarios add column if not exists efetivo_total integer not null default 0;
+alter table public.diarios add column if not exists servicos_qtd  integer not null default 0;
+alter table public.diarios add column if not exists fotos_num      integer not null default 0;
+
+create or replace function public.soma_efetivo(p jsonb)
+returns integer
+language sql
+immutable
+as $fn$
+  select coalesce((
+    select sum(
+      -- o campo vem de <input>, então pode chegar vazio ou com texto:
+      -- sem o teste um valor inesperado derrubaria o salvamento do dia
+      case when e->>'qtd' ~ '^\s*[0-9]+(\.[0-9]+)?\s*$'
+           then trim(e->>'qtd')::numeric
+           else 0 end
+    )::int
+    from jsonb_array_elements(
+      case when jsonb_typeof(p) = 'array' then p else '[]'::jsonb end
+    ) e
+  ), 0);
+$fn$;
+
+create or replace function public.conta_servicos(p jsonb)
+returns integer
+language sql
+immutable
+as $fn$
+  select coalesce((
+    select count(*)::int
+    from jsonb_array_elements(
+      case when jsonb_typeof(p) = 'array' then p else '[]'::jsonb end
+    ) e
+    where coalesce(trim(e->>'desc'), '') <> ''
+  ), 0);
+$fn$;
+
+create or replace function public.resume_diario()
+returns trigger
+language plpgsql
+as $fn$
+begin
+  new.efetivo_total := public.soma_efetivo(new.efetivo);
+  new.servicos_qtd  := public.conta_servicos(new.servicos);
+  new.fotos_num     := case
+                         when jsonb_typeof(new.fotos) = 'array'
+                         then jsonb_array_length(new.fotos)
+                         else 0
+                       end;
+  return new;
+end;
+$fn$;
+
+drop trigger if exists ao_resumir_diario on public.diarios;
+create trigger ao_resumir_diario
+  before insert or update on public.diarios
+  for each row execute function public.resume_diario();
+
+-- preenche os diários já lançados antes desta mudança
+update public.diarios
+   set efetivo_total = public.soma_efetivo(efetivo),
+       servicos_qtd  = public.conta_servicos(servicos),
+       fotos_num      = case when jsonb_typeof(fotos) = 'array'
+                             then jsonb_array_length(fotos) else 0 end
+ where efetivo_total <> public.soma_efetivo(efetivo)
+    or servicos_qtd  <> public.conta_servicos(servicos)
+    or fotos_num     <> case when jsonb_typeof(fotos) = 'array'
+                             then jsonb_array_length(fotos) else 0 end;
+
+-- o histórico sem filtro ordena por data em todas as obras; sem este índice
+-- o Postgres varre a tabela inteira e ordena na memória a cada abertura
+create index if not exists diarios_data_idx on public.diarios (data desc);
+
 create or replace function public.toca_atualizado_em()
 returns trigger language plpgsql as $$
 begin
@@ -386,3 +469,49 @@ from public.obras o
 cross join auth.users u
 where lower(u.email) = lower(public.email_admin())
 on conflict (obra_id, user_id) do update set papel = 'gestor';
+
+-- =====================================================================
+--  Manutenção do bucket — diagnóstico de espaço
+-- =====================================================================
+-- Até a versão com limpeza automática, excluir um diário ou uma obra apagava
+-- a linha no Postgres e deixava as fotos no bucket. Estas duas visões mostram
+-- o que ficou para trás e onde o espaço está sendo gasto.
+--
+-- São visões de manutenção: ficam legíveis apenas para o service_role e para
+-- o postgres, não para quem usa o app. Consulte pelo SQL Editor do painel.
+
+-- Arquivos cujo diário não existe mais.
+create or replace view public.anexos_orfaos as
+with arquivos as (
+  select
+    o.name                                as caminho,
+    coalesce((o.metadata->>'size')::bigint, 0) as bytes,
+    o.created_at,
+    (storage.foldername(o.name))[1]       as obra_txt,
+    (storage.foldername(o.name))[2]       as diario_txt
+  from storage.objects o
+  where o.bucket_id = 'diario-anexos'
+  offset 0
+)
+select caminho, bytes, created_at, obra_txt, diario_txt
+from arquivos
+-- a comparação é em texto de propósito: o caminho pode não ser um uuid válido
+-- e um cast direto derrubaria a consulta inteira
+where diario_txt is null
+   or not exists (select 1 from public.diarios d where d.id::text = diario_txt);
+
+revoke all on public.anexos_orfaos from anon, authenticated;
+
+-- Quanto cada obra ocupa no bucket.
+create or replace view public.espaco_por_obra as
+select
+  (storage.foldername(o.name))[1]                  as obra_txt,
+  count(*)                                         as arquivos,
+  sum(coalesce((o.metadata->>'size')::bigint, 0))  as bytes,
+  round(sum(coalesce((o.metadata->>'size')::bigint, 0)) / 1048576.0, 1) as mb
+from storage.objects o
+where o.bucket_id = 'diario-anexos'
+group by 1
+order by bytes desc;
+
+revoke all on public.espaco_por_obra from anon, authenticated;

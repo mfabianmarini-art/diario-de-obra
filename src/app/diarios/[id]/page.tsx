@@ -4,8 +4,9 @@ import TopBar from "@/components/TopBar";
 import Folha from "@/components/Folha";
 import BotaoImprimir from "@/components/BotaoImprimir";
 import { clienteServidor, usuarioAtual } from "@/lib/supabase/server";
+import { assinarLote } from "@/lib/supabase/anexos";
 import { excluirDiario } from "../actions";
-import type { Diario, Obra } from "@/lib/tipos";
+import type { Diario, FotoParaFolha, Obra } from "@/lib/tipos";
 
 export const dynamic = "force-dynamic";
 
@@ -24,27 +25,22 @@ export default async function PaginaFolha({ params }: { params: Promise<{ id: st
 
   const { obras, ...diario } = data as Diario & { obras: Obra };
 
-  const assinar = (path: string | null) =>
-    path
-      ? supabase.storage
-          .from("diario-anexos")
-          .createSignedUrl(path, 60 * 60 * 24)
-          .then((r) => r.data?.signedUrl || null)
-      : Promise.resolve(null);
-
-  const [fotosUrls, ass_rt, ass_enc, ass_cont] = await Promise.all([
-    Promise.all(
-      (diario.fotos || []).map((f) =>
-        supabase.storage
-          .from("diario-anexos")
-          .createSignedUrl(f.path, 60 * 60 * 24)
-          .then((r) => r.data?.signedUrl)
-      )
-    ),
-    assinar(diario.ass_rt_img),
-    assinar(diario.ass_enc_img),
-    assinar(diario.ass_cont_img),
+  // uma requisição resolve a folha inteira. Antes era uma por foto mais uma
+  // por assinatura: onze idas ao Supabase para abrir um dia com oito fotos.
+  const fotosDoDia = diario.fotos || [];
+  const urls = await assinarLote(supabase, [
+    ...fotosDoDia.map((f) => f.path),
+    diario.ass_rt_img,
+    diario.ass_enc_img,
+    diario.ass_cont_img,
   ]);
+
+  // flatMap em vez de map+filter: a foto sem URL assinada simplesmente não
+  // entra na folha, sem deixar um quadro vazio no lugar
+  const fotos: FotoParaFolha[] = fotosDoDia.flatMap((f) => {
+    const url = urls[f.path];
+    return url ? [{ url, w: f.w, h: f.h }] : [];
+  });
 
   return (
     <>
@@ -69,8 +65,12 @@ export default async function PaginaFolha({ params }: { params: Promise<{ id: st
         <Folha
           diario={diario as Diario}
           obra={obras}
-          fotosUrls={fotosUrls.filter((u): u is string => !!u)}
-          assinaturasUrls={{ rt: ass_rt, enc: ass_enc, cont: ass_cont }}
+          fotos={fotos}
+          assinaturasUrls={{
+            rt: urls[diario.ass_rt_img || ""] || null,
+            enc: urls[diario.ass_enc_img || ""] || null,
+            cont: urls[diario.ass_cont_img || ""] || null,
+          }}
         />
       </div>
     </>
