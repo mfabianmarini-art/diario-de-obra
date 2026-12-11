@@ -2,6 +2,7 @@ import { createServerClient, type CookieOptions } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 
 const PUBLICAS = ["/login", "/cadastro"];
+const TROCA_SENHA = "/trocar-senha";
 
 export async function middleware(request: NextRequest) {
   let resposta = NextResponse.next({ request });
@@ -37,6 +38,16 @@ export async function middleware(request: NextRequest) {
   if (data.user && publica) {
     const url = request.nextUrl.clone();
     url.pathname = "/";
+    url.search = "";
+    return NextResponse.redirect(url);
+  }
+
+  // senha provisória: até trocar, a pessoa só acessa a tela de troca
+  const trocarSenha = data.user?.app_metadata?.trocar_senha === true;
+  const naTroca = caminho.startsWith(TROCA_SENHA);
+  if (data.user && trocarSenha !== naTroca) {
+    const url = request.nextUrl.clone();
+    url.pathname = trocarSenha ? TROCA_SENHA : "/";
     url.search = "";
     return NextResponse.redirect(url);
   }

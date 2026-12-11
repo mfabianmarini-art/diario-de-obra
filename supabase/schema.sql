@@ -456,6 +456,79 @@ grant execute on function public.adicionar_membro(uuid, text, text) to authentic
 grant execute on function public.alterar_papel_membro(uuid, uuid, text) to authenticated;
 
 -- =====================================================================
+--  Senha provisória: o administrador redefine, o usuário troca ao entrar
+-- =====================================================================
+-- A marca fica em app_metadata (raw_app_meta_data), que o próprio usuário não
+-- consegue alterar pela API — só o banco. O middleware lê a marca e prende a
+-- pessoa na tela /trocar-senha até ela escolher uma senha nova.
+
+-- Quando a senha muda com a marca já ligada, foi o usuário quem trocou:
+-- a marca sai. resetar_senha liga a variável abaixo para não se autoapagar
+-- quando a senha é redefinida duas vezes seguidas.
+create or replace function public.limpa_troca_senha()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if new.encrypted_password is distinct from old.encrypted_password
+     and coalesce(current_setting('app.resetando_senha', true), '') <> 'on'
+     and coalesce(old.raw_app_meta_data->>'trocar_senha', '') = 'true'
+     and coalesce(new.raw_app_meta_data->>'trocar_senha', '') = 'true' then
+    new.raw_app_meta_data := new.raw_app_meta_data - 'trocar_senha';
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists ao_trocar_senha on auth.users;
+create trigger ao_trocar_senha
+  before update of encrypted_password on auth.users
+  for each row execute function public.limpa_troca_senha();
+
+-- Uso, pelo SQL Editor do painel:
+--   select public.resetar_senha('fulano@cape.eng.br', '123456');
+-- Define a senha provisória, exige a troca no próximo acesso e encerra as
+-- sessões abertas da pessoa.
+create or replace function public.resetar_senha(p_email text, p_senha text)
+returns text
+language plpgsql
+security definer
+set search_path = public, auth, extensions
+as $$
+declare
+  v_user uuid;
+begin
+  if length(coalesce(p_senha, '')) < 6 then
+    raise exception 'a senha provisória precisa de pelo menos 6 caracteres';
+  end if;
+
+  select id into v_user from auth.users where lower(email) = lower(trim(p_email));
+  if v_user is null then
+    raise exception 'nenhum usuário com o e-mail %', p_email;
+  end if;
+
+  perform set_config('app.resetando_senha', 'on', true);
+
+  update auth.users
+    set encrypted_password = extensions.crypt(p_senha, extensions.gen_salt('bf', 10)),
+        raw_app_meta_data  = coalesce(raw_app_meta_data, '{}'::jsonb) || '{"trocar_senha": true}'::jsonb,
+        updated_at         = now()
+    where id = v_user;
+
+  perform set_config('app.resetando_senha', 'off', true);
+
+  delete from auth.sessions where user_id = v_user;
+
+  return 'ok: senha provisória definida para ' || p_email;
+end;
+$$;
+
+-- só o dono do banco (SQL Editor) executa; ninguém pelo app
+revoke all on function public.resetar_senha(text, text) from public, anon, authenticated;
+
+-- =====================================================================
 --  Migração: garante o gestor padrão em contas e obras já existentes
 -- =====================================================================
 update public.perfis p

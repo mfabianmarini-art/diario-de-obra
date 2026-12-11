@@ -94,6 +94,19 @@ git push -u origin main
 
 Quem cria a obra vira `gestor` dela automaticamente.
 
+### Redefinir a senha de alguém
+
+No **SQL Editor** do painel:
+
+```sql
+select public.resetar_senha('fulano@cape.eng.br', '123456');
+```
+
+A pessoa passa a entrar com a senha provisória, as sessões abertas dela são encerradas
+e, no próximo acesso, o app só libera a tela **Crie uma senha nova**. A nova senha precisa
+ter pelo menos 8 caracteres e ser diferente da provisória. A função não fica disponível
+pelo app, só pelo painel.
+
 ---
 
 ## Fotos, espaço e velocidade
