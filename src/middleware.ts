@@ -5,6 +5,9 @@ const PUBLICAS = ["/login", "/cadastro"];
 const TROCA_SENHA = "/trocar-senha";
 
 export async function middleware(request: NextRequest) {
+  // link de e-mail: a rota cria a sessão sozinha, com ou sem login prévio
+  if (request.nextUrl.pathname.startsWith("/auth/")) return NextResponse.next({ request });
+
   let resposta = NextResponse.next({ request });
 
   const supabase = createServerClient(
@@ -42,12 +45,12 @@ export async function middleware(request: NextRequest) {
     return NextResponse.redirect(url);
   }
 
-  // senha provisória: até trocar, a pessoa só acessa a tela de troca
+  // senha provisória: até trocar, a pessoa só acessa a tela de troca.
+  // Quem chega pelo "esqueci a senha" usa a mesma tela, sem ficar preso a ela.
   const trocarSenha = data.user?.app_metadata?.trocar_senha === true;
-  const naTroca = caminho.startsWith(TROCA_SENHA);
-  if (data.user && trocarSenha !== naTroca) {
+  if (trocarSenha && !caminho.startsWith(TROCA_SENHA)) {
     const url = request.nextUrl.clone();
-    url.pathname = trocarSenha ? TROCA_SENHA : "/";
+    url.pathname = TROCA_SENHA;
     url.search = "";
     return NextResponse.redirect(url);
   }

@@ -2,6 +2,7 @@
 
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
+import { headers } from "next/headers";
 import { clienteServidor } from "@/lib/supabase/server";
 
 export type EstadoAuth = { erro?: string; aviso?: string };
@@ -50,6 +51,33 @@ export async function cadastrar(_estado: EstadoAuth, dados: FormData): Promise<E
 
   revalidatePath("/", "layout");
   redirect("/");
+}
+
+export async function recuperar(_estado: EstadoAuth, dados: FormData): Promise<EstadoAuth> {
+  const email = String(dados.get("email") || "").trim();
+  if (!email) return { erro: "Informe o e-mail da sua conta." };
+
+  // o link do e-mail volta para este mesmo endereço do app
+  const h = await headers();
+  const host = h.get("x-forwarded-host") || h.get("host");
+  const proto = h.get("x-forwarded-proto") || "https";
+  const origem = h.get("origin") || `${proto}://${host}`;
+
+  const supabase = await clienteServidor();
+  const { error } = await supabase.auth.resetPasswordForEmail(email, {
+    redirectTo: `${origem}/auth/confirmar?next=/trocar-senha`,
+  });
+
+  if (error && (error.status === 429 || /rate limit/i.test(error.message))) {
+    return { erro: "Muitos pedidos seguidos. Aguarde alguns minutos e tente de novo." };
+  }
+
+  // mesma resposta exista ou não a conta, para não revelar quem tem cadastro
+  return {
+    aviso:
+      "Se houver uma conta com esse e-mail, enviamos um link para criar uma senha nova. " +
+      "Confira também a caixa de spam.",
+  };
 }
 
 export async function sair() {

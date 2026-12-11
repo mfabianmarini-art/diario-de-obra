@@ -20,10 +20,14 @@ export async function trocarSenha(_estado: EstadoTroca, dados: FormData): Promis
     const igual = error.code === "same_password" || /different from the old/i.test(error.message);
     return {
       erro: igual
-        ? "A nova senha precisa ser diferente da senha provisória."
+        ? "A nova senha precisa ser diferente da senha atual."
         : "Não foi possível trocar a senha: " + error.message,
     };
   }
+
+  // derruba as sessões abertas em outros aparelhos: se alguém tinha entrado na
+  // conta, perde o acesso junto com a senha antiga
+  await supabase.auth.signOut({ scope: "others" });
 
   // o banco tira a marca de troca obrigatória quando a senha muda; renova o
   // token para que a sessão já não a carregue

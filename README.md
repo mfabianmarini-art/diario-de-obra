@@ -107,6 +107,37 @@ e, no próximo acesso, o app só libera a tela **Crie uma senha nova**. A nova s
 ter pelo menos 8 caracteres e ser diferente da provisória. A função não fica disponível
 pelo app, só pelo painel.
 
+### "Esqueci a senha"
+
+Na tela de login, **Esqueci a senha** envia um link para o e-mail da pessoa. O link abre uma
+tela com o botão **Continuar**; só no clique o app faz o login e leva para **Crie uma senha nova**.
+O botão existe porque filtros de e-mail (antivírus, Safe Links do Microsoft 365) abrem os links
+sozinhos e gastariam o link de uso único antes da pessoa. Ao gravar a senha nova, as sessões
+abertas em outros aparelhos são encerradas.
+
+Para funcionar, ajuste quatro coisas no painel do Supabase:
+
+1. **Authentication → URL Configuration**
+   - `Site URL`: o endereço do app publicado (ex.: `https://diario-de-obra.vercel.app`).
+   - `Redirect URLs`: adicione `https://SEU-APP/auth/confirmar**` e
+     `http://localhost:3000/auth/confirmar**`. Use o endereço exato do app, nunca um curinga
+     como `https://*.vercel.app/**`.
+2. **Authentication → Emails → Templates → Reset Password**: troque o link do modelo por
+   ```html
+   <h2>Redefinir senha — Diário de Obra CAPE</h2>
+   <p>Recebemos um pedido para criar uma senha nova para a sua conta.</p>
+   <p><a href="{{ .SiteURL }}/auth/confirmar?token_hash={{ .TokenHash }}&type=recovery&next=/trocar-senha">Criar senha nova</a></p>
+   <p>Se não foi você, ignore este e-mail: a senha atual continua valendo.</p>
+   ```
+   Com esse formato o link funciona mesmo que a pessoa peça no computador e abra o e-mail no
+   celular. O modelo padrão também funciona, mas só no mesmo navegador em que o pedido foi feito.
+3. **Authentication → Emails → SMTP Settings**: configure um servidor de e-mail próprio
+   (a caixa da CAPE ou um serviço como Resend ou Brevo). O envio embutido do Supabase só entrega
+   para os e-mails da equipe do projeto no painel e tem limite baixo de envios por hora, então
+   os funcionários não receberiam o link.
+4. **Authentication → Providers → Email**: suba `Minimum password length` para 8, o mesmo
+   mínimo das telas do app. Sem isso, a API do Supabase ainda aceita senhas de 6 caracteres.
+
 ---
 
 ## Fotos, espaço e velocidade
